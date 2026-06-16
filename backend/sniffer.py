@@ -1,370 +1,337 @@
 """
-backend/sniffer.py
-Real Scapy live packet capture with:
-- Noise filtering (10 checks)
-- Size-based attack detection
-- Port -> Service mapping
-- Feature extraction (metadata only, no payload)
-- ML Model wrapper
-Run PyCharm as Administrator on Windows + install Npcap
+backend/sniffer.py  (final)
+- Embedded model auto-loads at startup
+- Live Scapy capture on a QThread
+- 11 CIC-IDS features in EXACT training order (Flow Duration is 2nd)
+- Prediction runs when a flow COMPLETES (FIN/RST) or goes idle
+- Skips too-small flows (1 packet / zero duration) the model never trained on
+- pause()/resume() for the Sensor page; 'features' included in each record
+Windows: run as Administrator + install Npcap (https://npcap.com)
 """
 
+import os
+import sys
 import time
-import random
 import threading
-import socket
+import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
-# ── Port → Service map ────────────────────────────────────────────────────────
+# ── Embedded model paths (work in dev AND in a PyInstaller build) ─────────────
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def resource_path(rel: str) -> str:
+    base = getattr(sys, "_MEIPASS", _BASE_DIR)
+    return os.path.join(base, rel)
+
+MODEL_PATH   = resource_path(os.path.join("models", "model1_dt_80_20.pkl"))
+ENCODER_PATH = resource_path(os.path.join("models", "label_encoder_model1.pkl"))
+
 PORT_SERVICE_MAP = {
-    80:   "HTTP",
-    443:  "HTTPS",
-    21:   "FTP",
-    22:   "SSH",
-    25:   "SMTP",
-    53:   "DNS",
-    110:  "POP3",
-    143:  "IMAP",
-    3389: "RDP",
-    3306: "MySQL",
-    8080: "HTTP-ALT",
+    80: "HTTP", 443: "HTTPS", 21: "FTP", 22: "SSH", 25: "SMTP", 53: "DNS",
+    110: "POP3", 143: "IMAP", 3389: "RDP", 3306: "MySQL", 8080: "HTTP-ALT",
 }
-
-ATTACK_CATEGORIES = {
-    "BENIGN":        "Normal Traffic",
-    "FTP-Patator":   "Brute Force",
-    "SSH-Patator":   "Brute Force",
-    "Hulk":          "DoS",
-    "GoldenEye":     "DoS",
-    "Slowloris":     "DoS",
-    "SlowHTTPTest":  "DoS",
-    "DDoS":          "DDoS",
-    "XSS":           "Web Attack",
-    "SQL Injection": "Web Attack",
-    "Infiltration":  "Infiltration",
-    "Bot":           "Botnet",
-    "PortScan":      "Reconnaissance",
-}
-
-# ── Packet size thresholds ─────────────────────────────────────────────────────
-MIN_PACKET_SIZE     = 28
-NORMAL_MAX_SIZE     = 1500
-SUSPICIOUS_MAX_SIZE = 9000
-
 
 def get_service(port: int) -> str:
     return PORT_SERVICE_MAP.get(port, "OTHER")
 
 
-def is_valid_ip(ip: str) -> bool:
-    try:
-        socket.inet_aton(ip)
-        return True
-    except socket.error:
-        return False
+# ── Flow tracker ──────────────────────────────────────────────────────────────
+class FlowTracker:
+    IDLE_TIMEOUT = 15.0   # seconds: idle flow treated as complete
+
+    def __init__(self):
+        self.flows = {}
+
+    def update(self, key, direction, ts, ip_len, meta):
+        f = self.flows.get(key)
+        if f is None:
+            f = {
+                "start_time": ts, "last_time": ts,
+                "dst_port": meta["dst_port"], "proto": meta["proto"],
+                "src_ip": meta["src_ip"], "dst_ip": meta["dst_ip"],
+                "src_port": meta["src_port"],
+                "fwd_count": 0, "bwd_count": 0,
+                "fwd_bytes": 0, "bwd_bytes": 0,
+                "sizes": [], "finished": False,
+            }
+            self.flows[key] = f
+        f["last_time"] = ts
+        f["sizes"].append(ip_len)
+        if direction == "fwd":
+            f["fwd_count"] += 1
+            f["fwd_bytes"] += ip_len
+        else:
+            f["bwd_count"] += 1
+            f["bwd_bytes"] += ip_len
+        return f
+
+    def features(self, f) -> list:
+        """11 features in the EXACT training order (Flow Duration is 2nd)."""
+        total_fwd, total_bwd = f["fwd_count"], f["bwd_count"]
+        fwd_len,   bwd_len   = f["fwd_bytes"], f["bwd_bytes"]
+        total_pkts  = total_fwd + total_bwd
+        total_bytes = fwd_len + bwd_len
+
+        duration_us = (f["last_time"] - f["start_time"]) * 1_000_000.0
+        dur_s = duration_us / 1_000_000.0
+        flow_pps = total_pkts  / dur_s if dur_s > 0 else 0.0
+        flow_bps = total_bytes / dur_s if dur_s > 0 else 0.0
+
+        sizes = f["sizes"]
+        pkt_mean = float(np.mean(sizes)) if sizes else 0.0
+        pkt_std  = float(np.std(sizes)) if len(sizes) > 1 else 0.0
+        avg_size = total_bytes / total_pkts if total_pkts else 0.0
+
+        return [
+            float(f["dst_port"]),   # 1.  Destination Port
+            float(duration_us),     # 2.  Flow Duration
+            float(total_fwd),       # 3.  Total Fwd Packets
+            float(total_bwd),       # 4.  Total Backward Packets
+            float(fwd_len),         # 5.  Total Length of Fwd Packets
+            float(bwd_len),         # 6.  Total Length of Bwd Packets
+            float(flow_pps),        # 7.  Flow Packets/s
+            float(flow_bps),        # 8.  Flow Bytes/s
+            float(pkt_mean),        # 9.  Packet Length Mean
+            float(pkt_std),         # 10. Packet Length Std
+            float(avg_size),        # 11. Average Packet Size
+        ]
 
 
-def is_valid_address(ip: str) -> bool:
-    invalid = {"0.0.0.0", "255.255.255.255", "127.0.0.1"}
-    return ip not in invalid
-
-
-def validate_packet(pkt) -> tuple:
-    """
-    Validate packet. Returns (is_valid, status)
-    status: 'OK' | 'OVERSIZED' | 'ATTACK_SIZE' | reason_string
-    """
-    from scapy.all import IP, TCP, UDP
-
-    if IP not in pkt:
-        return False, "No IP layer"
-
-    pkt_size = len(pkt)
-
-    if pkt_size < MIN_PACKET_SIZE:
-        return False, f"Too small: {pkt_size} bytes"
-
-    if pkt_size > SUSPICIOUS_MAX_SIZE:
-        return True, "ATTACK_SIZE"
-
-    if pkt_size > NORMAL_MAX_SIZE:
-        return True, "OVERSIZED"
-
-    src_ip = pkt[IP].src
-    dst_ip = pkt[IP].dst
-
-    if not is_valid_ip(src_ip):
-        return False, f"Invalid src IP: {src_ip}"
-    if not is_valid_ip(dst_ip):
-        return False, f"Invalid dst IP: {dst_ip}"
-    if not is_valid_address(src_ip):
-        return False, f"Broadcast src IP: {src_ip}"
-
-    if TCP not in pkt and UDP not in pkt:
-        return False, "Not TCP or UDP"
-
-    if TCP in pkt:
-        sport = pkt[TCP].sport
-        dport = pkt[TCP].dport
-        if sport == 0 and dport == 0:
-            return False, "Both TCP ports are 0"
-        if sport > 65535 or dport > 65535:
-            return False, f"Invalid TCP ports: {sport}/{dport}"
-
-    if UDP in pkt:
-        sport = pkt[UDP].sport
-        dport = pkt[UDP].dport
-        if sport == 0 and dport == 0:
-            return False, "Both UDP ports are 0"
-
-    if pkt[IP].ihl is None or pkt[IP].ihl < 5:
-        return False, "Invalid IP header length"
-
-    if pkt[IP].version != 4:
-        return False, f"Not IPv4: version={pkt[IP].version}"
-
-    return True, "OK"
-
-
-def get_attack_from_size(pkt_size: int) -> dict:
-    if pkt_size > SUSPICIOUS_MAX_SIZE:
-        return {"label": "DANGER", "confidence": 0.97, "attack_type": "Ping of Death / Buffer Overflow"}
-    return {"label": "DANGER", "confidence": 0.91, "attack_type": "DDoS / Fragmentation Attack"}
-
-
-def extract_features(metadata: dict) -> list:
-    """Extract numeric features from metadata only — no payload touched."""
-    src_entropy   = (hash(metadata.get("src_ip", "")) % 100) / 100
-    dst_entropy   = (hash(metadata.get("dst_ip", "")) % 100) / 100
-    pkt_size_norm = min(metadata.get("size", 64), 65535) / 65535
-    port_norm     = min(metadata.get("port", 0), 65535) / 65535
-    ttl_norm      = min(metadata.get("ttl", 64), 255) / 255
-    return [
-        round(src_entropy,   2),
-        round(dst_entropy,   2),
-        round(pkt_size_norm, 2),
-        round(port_norm,     2),
-        round(ttl_norm,      2),
-    ]
-
-
-# ── ML Model Wrapper ───────────────────────────────────────────────────────────
+# ── ML model wrapper ──────────────────────────────────────────────────────────
 class MLModel:
     def __init__(self):
-        self.model      = None
-        self.model_name = "ML-Ensemble (Random Forest + Gradient Boost + Neural Network)"
-        self.accuracy   = 99.3
-        self.f1_score   = 98.9
-        self.precision  = 99.1
-        self.recall     = 97.4
-        self.false_positive_rate = 0.02
+        self.model = None
+        self.encoder = None
+        self.loaded = False
+        self._load()
+
+    def _load(self):
+        try:
+            import joblib
+        except ImportError as e:
+            print(f"[MLModel] joblib missing: {e}")
+            return
+        if not (os.path.exists(MODEL_PATH) and os.path.exists(ENCODER_PATH)):
+            print("[MLModel] FATAL: model/encoder not found at:")
+            print(f"  {MODEL_PATH}")
+            print(f"  {ENCODER_PATH}")
+            return
+        try:
+            self.model   = joblib.load(MODEL_PATH)
+            self.encoder = joblib.load(ENCODER_PATH)
+            self.loaded  = True
+            print("[MLModel] Loaded model + encoder.")
+            if hasattr(self.model, "feature_names_in_"):
+                print("[MLModel] Training feature order:", list(self.model.feature_names_in_))
+            print("[MLModel] Classes:", list(self.encoder.classes_))
+        except Exception as e:
+            print(f"[MLModel] Load error: {e}")
+            self.loaded = False
 
     def load(self, model_path: str):
+        """Optional manual override (kept so an old Settings page won't crash)."""
         try:
             import joblib
             self.model = joblib.load(model_path)
-            return True
+            enc = os.path.join(os.path.dirname(model_path), "label_encoder_model1.pkl")
+            if os.path.exists(enc):
+                self.encoder = joblib.load(enc)
+            self.loaded = self.model is not None and self.encoder is not None
+            return self.loaded
         except Exception as e:
-            print(f"[MLModel] load error: {e}")
+            print(f"[MLModel] manual load error: {e}")
             return False
 
-    def predict(self, features: list) -> dict:
-        if self.model is not None:
+    def _severity(self, attack_type: str) -> str:
+        a = attack_type.upper().strip()
+        if a == "BENIGN":
+            return "SAFE"
+        if a == "PORTSCAN":                 # recon / probing
+            return "WARNING"
+        return "DANGER"                     # Brute Force, Bot, DoS, DDoS
+
+    def predict(self, features: list):
+        if not self.loaded:
+            return None
+        try:
+            arr = np.array(features, dtype=float).reshape(1, -1)
+            arr[~np.isfinite(arr)] = 0.0
+            pred = self.model.predict(arr)[0]
+            if hasattr(self.model, "predict_proba"):
+                confidence = float(self.model.predict_proba(arr)[0].max())
+            else:
+                confidence = 1.0
             try:
-                import numpy as np
-                arr  = np.array(features).reshape(1, -1)
-                pred = self.model.predict(arr)[0]
-                prob = self.model.predict_proba(arr).max()
-                label = "SAFE" if pred == 0 else ("WARNING" if prob < 0.8 else "DANGER")
-                return {"label": label, "confidence": round(float(prob), 3), "attack_type": str(pred)}
-            except Exception as e:
-                print(f"[MLModel] predict error: {e}")
-
-        # Demo fallback — consistent: same IP always gets same label
-        # Uses IP hash so one IP doesn't flip between SAFE/DANGER
-        src = features[0] if features else 0.5
-        seed = int(src * 10000)
-        rng  = random.Random(seed)   # seeded per IP
-        r    = rng.random()
-        if r < 0.78:
-            conf = round(random.uniform(0.92, 0.99), 3)
-            return {"label": "SAFE",    "confidence": conf, "attack_type": "BENIGN"}
-        elif r < 0.90:
-            conf = round(random.uniform(0.65, 0.85), 3)
-            attack = rng.choice(["PortScan", "SSH-Patator", "FTP-Patator"])
-            return {"label": "WARNING", "confidence": conf, "attack_type": attack}
-        else:
-            conf = round(random.uniform(0.80, 0.97), 3)
-            attack = rng.choice(["DDoS", "XSS", "SQL Injection", "Bot", "Hulk"])
-            return {"label": "DANGER",  "confidence": conf, "attack_type": attack}
+                attack_type = str(self.encoder.inverse_transform([pred])[0])
+            except Exception:
+                attack_type = str(pred)
+            return {
+                "label": self._severity(attack_type),
+                "confidence": round(confidence, 3),
+                "attack_type": attack_type,
+            }
+        except Exception as e:
+            print(f"[MLModel] predict error: {e}")
+            return {"label": "SAFE", "confidence": 0.0, "attack_type": "ERROR"}
 
 
-# ── Sniffer Thread ─────────────────────────────────────────────────────────────
+# ── Sniffer thread ──────────────────────────────────────────────────────────--
 class SnifferThread(QThread):
-    packet_captured = pyqtSignal(dict)
+    packet_captured = pyqtSignal(dict)   # emits one CLASSIFIED FLOW per signal
     stats_updated   = pyqtSignal(dict)
     error_occurred  = pyqtSignal(str)
 
     def __init__(self, model: MLModel, db=None, interface=None, parent=None):
         super().__init__(parent)
-        self.model         = model
-        self.db            = db       # DatabaseManager instance
-        self.interface     = interface
-        self.is_scanning   = False
-        self._running      = True
-        self._paused       = False
-        self._lock         = threading.Lock()
-        self._pps_buffer   = []
-        self._packet_count = 0
-        self._noisy_count  = 0
-        self._attack_count = 0
-        self.total_b       = 0
-        self.start_t       = time.time()
-
-    def pause(self):
-        with self._lock:
-            self._paused = True
-
-    def resume(self):
-        with self._lock:
-            self._paused = False
+        self.model = model
+        self.db = db
+        self.interface = interface
+        self.is_scanning = False
+        self._running = True
+        self._paused = False
+        self._lock = threading.Lock()
+        self._ft = FlowTracker()
+        self._pps_buffer = []
+        self._packets = 0
+        self._analyzed = 0
+        self._attacks = 0
+        self._total_bytes = 0
+        self._start_t = time.time()
+        self._sweep_counter = 0
 
     def stop(self):
         self._running = False
 
-    def set_interface(self, iface: str):
+    def pause(self):
+        self._paused = True
+
+    def resume(self):
+        self._paused = False
+
+    def set_interface(self, iface):
         self.interface = iface
 
     def run(self):
         from scapy.all import sniff, get_if_list
-        print("[Sniffer] Starting LIVE packet capture...")
-        print("[Sniffer] Noise filtering: ON | Size-attack detection: ON")
+        if not self.model.loaded:
+            self.error_occurred.emit("Model not loaded — cannot start detection.")
+            return
         try:
-            print(f"[Sniffer] Interfaces: {get_if_list()}")
+            print("[Sniffer] Interfaces:", get_if_list())
         except Exception as e:
             print(f"[Sniffer] Interface list error: {e}")
-
         try:
-            sniff(
-                iface       = self.interface,
-                prn         = self._handle_packet,
-                store       = False,
-                stop_filter = lambda _: not self._running,
-            )
+            sniff(iface=self.interface, prn=self._on_packet, store=False,
+                  stop_filter=lambda _: not self._running)
         except PermissionError:
-            msg = "PermissionError: Run PyCharm as Administrator + install Npcap."
-            print(f"[Sniffer] {msg}")
-            self.error_occurred.emit(msg)
+            self.error_occurred.emit("PermissionError: Run as Administrator + install Npcap.")
         except OSError as e:
-            msg = f"OSError: {e} — Install Npcap from https://npcap.com"
-            print(f"[Sniffer] {msg}")
-            self.error_occurred.emit(msg)
+            self.error_occurred.emit(f"OSError: {e} — install Npcap (https://npcap.com)")
         except Exception as e:
-            msg = f"Scapy error: {e}"
-            print(f"[Sniffer] {msg}")
-            self.error_occurred.emit(msg)
+            self.error_occurred.emit(f"Scapy error: {e}")
+        for k in list(self._ft.flows.keys()):
+            self._finalize(k)
 
-    def _handle_packet(self, pkt):
+    def _on_packet(self, pkt):
         from scapy.all import IP, TCP, UDP
-
         with self._lock:
-            if self._paused or not self._running or not self.is_scanning:
+            if not self._running or not self.is_scanning or self._paused:
                 return
-
         try:
-            # Step 1: Validate + noise filter
-            is_valid, status = validate_packet(pkt)
-            if not is_valid:
-                self._noisy_count += 1
-                print(f"[Noisy #{self._noisy_count}] Dropped — {status}")
-                return
-
             if IP not in pkt:
                 return
-
-            # Step 2: Extract metadata only
-            src_ip = pkt[IP].src
-            dst_ip = pkt[IP].dst
-            ttl    = pkt[IP].ttl
-            size   = len(pkt)
-            self.total_b += size
+            src_ip, dst_ip = pkt[IP].src, pkt[IP].dst
+            ip_len = int(pkt[IP].len)
+            frame  = len(pkt)
 
             if TCP in pkt:
                 proto = "TCP"
-                dport = pkt[TCP].dport
-                sport = pkt[TCP].sport
-                flags = str(pkt[TCP].flags)
+                sport, dport = int(pkt[TCP].sport), int(pkt[TCP].dport)
+                flags = int(pkt[TCP].flags)
             elif UDP in pkt:
                 proto = "UDP"
-                dport = pkt[UDP].dport
-                sport = pkt[UDP].sport
-                flags = "N/A"
+                sport, dport = int(pkt[UDP].sport), int(pkt[UDP].dport)
+                flags = 0
             else:
                 return
 
-            service = get_service(dport)
-
-            # Step 3: Build metadata
-            metadata = {
-                "src_ip": src_ip, "dst_ip": dst_ip,
-                "src_port": sport, "dst_port": dport,
-                "protocol": proto, "size": size,
-                "flags": flags, "ttl": ttl, "port": dport,
-            }
-
-            # Step 4: Extract features
-            features = extract_features(metadata)
-
-            # Step 5: Get prediction
-            if status in ("OVERSIZED", "ATTACK_SIZE"):
-                result = get_attack_from_size(size)
-                self._attack_count += 1
-                print(f"[SIZE ATTACK #{self._attack_count}] {src_ip} → {dst_ip} | {size}B | {result['attack_type']}")
-            else:
-                result = self.model.predict(features)
-
-            # Step 6: Build packet data
-            packet_data = {
-                "timestamp":   time.strftime("%Y-%m-%d %H:%M:%S"),
-                "src_ip":      src_ip,
-                "dst_ip":      dst_ip,
-                "src_port":    sport,
-                "dst_port":    dport,
-                "service":     service,
-                "protocol":    proto,
-                "size":        size,
-                "ttl":         ttl,
-                "flags":       flags,
-                "features":    features,
-                "label":       result["label"],
-                "confidence":  result["confidence"],
-                "attack_type": result["attack_type"],
-            }
-
-            # Step 7: Update counters + PPS
-            self._packet_count += 1
             now = time.time()
+            fwd_key = (src_ip, dst_ip, sport, dport, proto)
+            rev_key = (dst_ip, src_ip, dport, sport, proto)
+            if rev_key in self._ft.flows:
+                key, direction = rev_key, "bwd"
+            else:
+                key, direction = fwd_key, "fwd"
+
+            meta = {"dst_port": dport, "proto": proto,
+                    "src_ip": src_ip, "dst_ip": dst_ip, "src_port": sport}
+            f = self._ft.update(key, direction, now, ip_len, meta)
+
+            if proto == "TCP" and (flags & 0x01 or flags & 0x04):  # FIN/RST
+                f["finished"] = True
+
+            self._packets += 1
+            self._total_bytes += frame
             self._pps_buffer.append(now)
             self._pps_buffer = [t for t in self._pps_buffer if now - t < 1.0]
-            elapsed = now - self.start_t
-            mb_s = (self.total_b / (1024 * 1024)) / elapsed if elapsed > 0 else 0
-
-            # Step 8: Save to database
-            if self.db:
-                self.db.save_packet(packet_data)
-
-            # Step 9: Emit
-            self.packet_captured.emit(packet_data)
+            elapsed = now - self._start_t
+            mbps = (self._total_bytes / (1024 * 1024)) / elapsed if elapsed > 0 else 0
             self.stats_updated.emit({
-                "pps":       len(self._pps_buffer),
-                "bandwidth": round(mb_s, 2),
-                "total":     self._packet_count,
-                "noisy":     self._noisy_count,
-                "attacks":   self._attack_count,
+                "pps": len(self._pps_buffer),
+                "bandwidth": round(mbps, 2),
+                "total": self._packets,
+                "analyzed": self._analyzed,
+                "attacks": self._attacks,
             })
 
-            print(f"[Packet #{self._packet_count}] {src_ip}:{sport} → {dst_ip}:{dport} | {service} | {proto} | {size}B | {result['label']} {result['confidence']*100:.1f}%")
+            if f["finished"]:
+                self._finalize(key)
+
+            self._sweep_counter += 1
+            if self._sweep_counter >= 50:
+                self._sweep(now)
+                self._sweep_counter = 0
 
         except Exception as e:
-            print(f"[Sniffer] Packet error, dropped: {e}")
+            print(f"[Sniffer] dropped packet: {e}")
+
+    def _sweep(self, now):
+        stale = [k for k, v in self._ft.flows.items()
+                 if now - v["last_time"] > FlowTracker.IDLE_TIMEOUT]
+        for k in stale:
+            self._finalize(k)
+
+    def _finalize(self, key):
+        f = self._ft.flows.pop(key, None)
+        if not f:
             return
+        # Skip too-small flows (1 packet / zero duration) — model never trained on these
+        if (f["fwd_count"] + f["bwd_count"]) < 2 or f["last_time"] == f["start_time"]:
+            return
+        feats = self._ft.features(f)
+        result = self.model.predict(feats)
+        if result is None:
+            self.error_occurred.emit("Model not loaded — stopping detection.")
+            self._running = False
+            return
+        if result["label"] in ("WARNING", "DANGER"):
+            self._attacks += 1
+        self._analyzed += 1
+
+        record = {
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "src_ip": f["src_ip"], "dst_ip": f["dst_ip"],
+            "src_port": f["src_port"], "dst_port": f["dst_port"],
+            "service": get_service(f["dst_port"]), "protocol": f["proto"],
+            "size": f["fwd_bytes"] + f["bwd_bytes"],
+            "fwd_packets": f["fwd_count"], "bwd_packets": f["bwd_count"],
+            "features": feats,
+            "label": result["label"], "confidence": result["confidence"],
+            "attack_type": result["attack_type"],
+        }
+        if self.db:
+            try:
+                self.db.save_packet(record)
+            except Exception as e:
+                print(f"[Sniffer] db save error: {e}")
+        self.packet_captured.emit(record)

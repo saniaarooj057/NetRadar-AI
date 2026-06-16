@@ -1,5 +1,5 @@
 """
-ui/pages/dashboard.py — Dashboard (PyQt6) — Fixed layout + scroll + graph stop
+ui/pages/dashboard.py — Dashboard (PyQt6) with alerts (beep + popup + log)
 """
 
 import time
@@ -7,13 +7,14 @@ import math
 from collections import deque
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QFrame, QPushButton, QScrollArea, QSizePolicy
+    QFrame, QPushButton, QScrollArea, QSizePolicy, QMessageBox
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSlot
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QPainterPath,
     QFont, QLinearGradient
 )
+from backend.alerts import AlertManager
 
 
 # ── Wave Chart ─────────────────────────────────────────────────────────────────
@@ -159,6 +160,8 @@ class DashboardPage(QWidget):
         self._bandwidth      = 0.0
         self._pps            = 0
         self._pending_acts   = []
+        self.alert_mgr       = AlertManager(cooldown_sec=10)
+        self._danger_alert   = None
 
         self._build_ui()
 
@@ -194,7 +197,7 @@ class DashboardPage(QWidget):
         h_row = QHBoxLayout()
         v_h   = QVBoxLayout()
         v_h.setSpacing(4)
-        v_h.addWidget(QLabel("FlowVault AI Command Center",
+        v_h.addWidget(QLabel("NetRadar  Command Center",
             styleSheet="font-size:24px; font-weight:bold; border:none; color:white;"))
         self.status_lbl = QLabel("● System Standby — Click START to begin scanning",
             styleSheet="color:#6B7280; font-size:12px; border:none;")
@@ -212,10 +215,10 @@ class DashboardPage(QWidget):
         # ── Stat cards ─────────────────────────────────────────────────────────
         cards_row = QHBoxLayout()
         cards_row.setSpacing(16)
-        self.bw_lbl  = self._card(cards_row, "Bandwidth Flow",          "0.0 MB/s", "#5B21B6")
-        self.mt_lbl  = self._card(cards_row, "Total Metadata Captured", "0",         "#2563EB")
-        self.an_lbl  = self._card(cards_row, "Anomalies Blocked",       "0",         "#059669")
-        self.net_lbl = self._card(cards_row, "Network Status",          "✓ SAFE",    "#D97706", vc="#10B981")
+        self.bw_lbl  = self._card(cards_row, "Bandwidth Flow",    "0.0 MB/s", "#5B21B6")
+        self.mt_lbl  = self._card(cards_row, "Metadata Analyzed",  "0",        "#2563EB")
+        self.an_lbl  = self._card(cards_row, "Anomalies Detected", "0",        "#059669")
+        self.net_lbl = self._card(cards_row, "Network Status",     "✓ SAFE",   "#D97706", vc="#10B981")
         layout.addLayout(cards_row)
 
         # ── Bottom row: intel card + activity ───────────────────────────────────
@@ -236,7 +239,7 @@ class DashboardPage(QWidget):
         cl.setSpacing(2)
         cl.addWidget(QLabel("Unified Intelligence Core",
             styleSheet="font-size:18px; font-weight:bold; border:none; color:white;"))
-        eng = QLabel("<font color='#6B7280'>Active Engine:</font> <font color='#2563EB'>Optimized ML-Ensemble</font>")
+        eng = QLabel("<font color='#6B7280'>Active Engine:</font> <font color='#2563EB'>Decision Tree (CIC-IDS-2017)</font>")
         eng.setStyleSheet("font-size:13px; border:none;")
         cl.addWidget(eng)
         ch.addLayout(cl)
@@ -346,10 +349,9 @@ class DashboardPage(QWidget):
         return lbl
 
     def _add_activity_widget(self, text, color):
-        # Split message and timestamp
         if " | " in text:
             msg, ts = text.rsplit(" | ", 1)
-            ts = ts[-8:] if len(ts) > 8 else ts  # show only HH:MM:SS
+            ts = ts[-8:] if len(ts) > 8 else ts
         else:
             msg, ts = text, ""
 
@@ -360,13 +362,11 @@ class DashboardPage(QWidget):
         il.setContentsMargins(4, 8, 4, 8)
         il.setSpacing(10)
 
-        # Colored dot
         dot = QLabel("●")
         dot.setFixedWidth(14)
         dot.setStyleSheet(f"color:{color}; font-size:12px; border:none;")
         il.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
 
-        # Text block: message + time below
         txt_block = QVBoxLayout()
         txt_block.setSpacing(2)
         msg_lbl = QLabel(msg)
@@ -401,11 +401,15 @@ class DashboardPage(QWidget):
         elif label == "WARNING":
             msg = f"Suspicious {pkt.get('attack_type','?')} | {pkt['timestamp']}"
         else:
-            msg = f"Blocked {pkt.get('attack_type','attack')} from {pkt['src_ip']} | {pkt['timestamp']}"
+            msg = f"Detected {pkt.get('attack_type','attack')} from {pkt['src_ip']} | {pkt['timestamp']}"
 
         self._pending_acts.append((msg, color))
         if len(self._pending_acts) > 5:
             self._pending_acts = self._pending_acts[-5:]
+
+        # alert on DANGER (beep + log now; popup shown by flush timer)
+        if self.alert_mgr.handle(pkt):
+            self._danger_alert = pkt
 
     @pyqtSlot(dict)
     def _on_stats(self, stats):
@@ -419,7 +423,6 @@ class DashboardPage(QWidget):
         self.an_lbl.setText(str(self._anomalies))
         self._pps_label.setText(f"{self._pps:,} PPS")
 
-        # Only push chart if scanning
         if self._is_scanning:
             self.wave_chart.push(float(self._pps), time.strftime("%H:%M:%S"))
 
@@ -431,6 +434,16 @@ class DashboardPage(QWidget):
         for msg, color in self._pending_acts[:3]:
             self._add_activity_widget(msg, color)
         self._pending_acts.clear()
+
+        # show popup for a new DANGER alert (on GUI thread)
+        if self._danger_alert:
+            r = self._danger_alert
+            self._danger_alert = None
+            QMessageBox.warning(self, "⚠ Threat Detected",
+                f"Attack: {r.get('attack_type','?')}\n"
+                f"From: {r.get('src_ip','?')}\n"
+                f"Service: {r.get('service','?')}\n"
+                f"Confidence: {r.get('confidence',0)*100:.0f}%")
 
     # ── Toggle ────────────────────────────────────────────────────────────────
     def _toggle_scanning(self):

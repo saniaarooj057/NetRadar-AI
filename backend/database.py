@@ -67,7 +67,6 @@ def init_db():
         )
     """)
 
-    # Index for fast date queries
     c.execute("CREATE INDEX IF NOT EXISTS idx_packets_timestamp ON packets(timestamp)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_packets_label     ON packets(label)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_packets_session   ON packets(session_id)")
@@ -83,7 +82,7 @@ class DatabaseManager:
         self.conn       = get_connection()
         self.session_id = None
         self._batch     = []
-        self._batch_size = 50   # write every 50 packets
+        self._batch_size = 50
 
     # ── Session management ─────────────────────────────────────────────────────
     def start_session(self, interface=None):
@@ -148,31 +147,37 @@ class DatabaseManager:
         self._batch.clear()
 
     # ── Query helpers ──────────────────────────────────────────────────────────
-    def get_packets(self, days: int = 1, label_filter: str = "ALL") -> list:
-        """Get packets from last N days, optionally filtered by label."""
-        self._flush_batch()
-        since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-        c = self.conn.cursor()
-        if label_filter == "ALL":
-            c.execute(
-                "SELECT * FROM packets WHERE DATE(timestamp) >= ? ORDER BY id DESC LIMIT 10000",
-                (since,)
-            )
-        elif label_filter == "THREATS":
-            c.execute(
-                "SELECT * FROM packets WHERE DATE(timestamp) >= ? AND label != 'SAFE'"
-                " ORDER BY id DESC LIMIT 10000",
-                (since,)
-            )
+    def _label_clause(self, label_filter: str) -> str:
+        if label_filter == "THREATS":
+            return " AND label != 'SAFE'"
         elif label_filter == "CRITICAL":
-            c.execute(
-                "SELECT * FROM packets WHERE DATE(timestamp) >= ? AND label = 'DANGER'"
-                " ORDER BY id DESC LIMIT 10000",
-                (since,)
-            )
+            return " AND label = 'DANGER'"
         elif label_filter == "SUSPICIOUS":
+            return " AND label = 'WARNING'"
+        return ""
+
+    def get_packets(self, days: int = 1, label_filter: str = "ALL") -> list:
+        """
+        days > 0  → last N days.
+        days == 0 → CURRENT SESSION only (uses self.session_id).
+        label_filter: ALL / THREATS / CRITICAL / SUSPICIOUS
+        """
+        self._flush_batch()
+        c = self.conn.cursor()
+        lc = self._label_clause(label_filter)
+
+        if days == 0:   # current session
+            if not self.session_id:
+                return []
             c.execute(
-                "SELECT * FROM packets WHERE DATE(timestamp) >= ? AND label = 'WARNING'"
+                f"SELECT * FROM packets WHERE session_id = ?{lc}"
+                " ORDER BY id DESC LIMIT 10000",
+                (self.session_id,)
+            )
+        else:
+            since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+            c.execute(
+                f"SELECT * FROM packets WHERE DATE(timestamp) >= ?{lc}"
                 " ORDER BY id DESC LIMIT 10000",
                 (since,)
             )
@@ -180,16 +185,21 @@ class DatabaseManager:
 
     def get_stats(self, days: int = 1) -> dict:
         self._flush_batch()
-        since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
         c = self.conn.cursor()
-        c.execute(
+        base = (
             "SELECT COUNT(*) as total,"
             " SUM(CASE WHEN label='DANGER'  THEN 1 ELSE 0 END) as critical,"
             " SUM(CASE WHEN label='WARNING' THEN 1 ELSE 0 END) as suspicious,"
             " SUM(CASE WHEN label='SAFE'    THEN 1 ELSE 0 END) as safe"
-            " FROM packets WHERE DATE(timestamp) >= ?",
-            (since,)
+            " FROM packets WHERE "
         )
+        if days == 0:   # current session
+            if not self.session_id:
+                return {"total": 0, "critical": 0, "suspicious": 0, "safe": 0}
+            c.execute(base + "session_id = ?", (self.session_id,))
+        else:
+            since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+            c.execute(base + "DATE(timestamp) >= ?", (since,))
         row = c.fetchone()
         return dict(row) if row else {"total": 0, "critical": 0, "suspicious": 0, "safe": 0}
 

@@ -1,5 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <rect width="40" height="40" rx="10" fill="#7c3aed"/>
-  <path d="M20 8 L30 13 L30 22 C30 27 25 31 20 33 C15 31 10 27 10 22 L10 13 Z" fill="none" stroke="white" stroke-width="2.5"/>
-  <path d="M15 20 L18 23 L25 16" stroke="white" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<svg width="300" height="300" viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="sweepP2" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0%" stop-color="#a855f7" stop-opacity="0.75"/>
+<stop offset="100%" stop-color="#a855f7" stop-opacity="0.05"/>
+</linearGradient>
+<clipPath id="shieldClipP2">
+<path d="M150 40 L236 73 V160 C236 216 198 252 150 270 C102 252 64 216 64 160 V73 Z"/>
+</clipPath>
+</defs>
+<path d="M150 40 L236 73 V160 C236 216 198 252 150 270 C102 252 64 216 64 160 V73 Z" fill="none" stroke="#a855f7" stroke-width="9"/>
+<g clip-path="url(#shieldClipP2)">
+<circle cx="150" cy="158" r="92" fill="none" stroke="#a855f7" stroke-width="4"/>
+<circle cx="150" cy="158" r="64" fill="none" stroke="#a855f7" stroke-width="4"/>
+<circle cx="150" cy="158" r="34" fill="none" stroke="#a855f7" stroke-width="4"/>
+<line x1="58" y1="158" x2="242" y2="158" stroke="#a855f7" stroke-width="4"/>
+<line x1="150" y1="66" x2="150" y2="250" stroke="#a855f7" stroke-width="4"/>
+<path d="M150 158 L150 66 A92 92 0 0 1 230 112 Z" fill="url(#sweepP2)"/>
+<line x1="150" y1="158" x2="150" y2="66" stroke="#c084fc" stroke-width="6"/>
+</g>
+<circle cx="150" cy="96" r="10" fill="#c084fc"/>
+<circle cx="196" cy="148" r="10" fill="#a855f7"/>
+<circle cx="116" cy="194" r="10" fill="#a855f7"/>
+<circle cx="184" cy="204" r="8" fill="#d8b4fe"/>
+<line x1="150" y1="96" x2="196" y2="148" stroke="#9333ea" stroke-width="3"/>
+<line x1="196" y1="148" x2="184" y2="204" stroke="#9333ea" stroke-width="3"/>
+<line x1="116" y1="194" x2="184" y2="204" stroke="#9333ea" stroke-width="3"/>
 </svg>

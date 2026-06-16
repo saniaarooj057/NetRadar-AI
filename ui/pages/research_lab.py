@@ -47,17 +47,17 @@ class ResearchLabPage(QWidget):
         dcl = QVBoxLayout(dc)
         dcl.setContentsMargins(20, 16, 20, 16)
         dcl.setSpacing(6)
-        dcl.addWidget(QLabel("🏆 Deployed Model: ML-Ensemble",
+        dcl.addWidget(QLabel("🏆 Deployed Model: ML Model",
             styleSheet="font-size:16px; font-weight:bold; color:white; border:none;"))
         dcl.addWidget(QLabel(
-            "Based on rigorous testing across 50,000+ network packet samples, the "
-            "<span style='color:#A855F7'>ML-Ensemble (Random Forest + Gradient Boost + Neural Network)</span> was selected.",
+            "After comparing both approaches, the "
+            "<span style='color:#A855F7'>ML Model (Decision Tree with 11 features)</span> was selected over the GAN approach.",
             styleSheet="color:#94A3B8; font-size:11px; border:none;"))
         for t in [
-            "✓ Superior accuracy (99.3%) vs. GAN-Discriminator (97.8%)",
-            "✓ Ultra-low false positive rate (0.02%) — minimal legitimate traffic disruption",
-            "✓ Exceptional Zero-Day detection via ensemble voting mechanism",
-            "✓ Fast inference time (2.4ms avg) for real-time network monitoring",
+            "✓ Superior accuracy: ML Model (99.43%) vs. GAN (68.0%)",
+            "✓ High recall (98.38%) — catches almost all real attacks",
+            "✓ Reliable multi-class attack detection across all threat categories",
+            "✓ Lightweight Decision Tree — fast inference for real-time monitoring",
         ]:
             dcl.addWidget(QLabel(t, styleSheet="color:#10B981; font-size:12px; margin-left:5px; border:none;"))
         layout.addWidget(dc)
@@ -70,13 +70,14 @@ class ResearchLabPage(QWidget):
         gv.addWidget(QLabel("Model Performance Benchmarks",
             styleSheet="color:white; font-weight:bold; font-size:13px; border:none; margin-bottom:5px;"))
 
-        models = ["ML-Ensemble", "GAN-Discriminator", "Baseline-RF"]
+        models = ["ML Model", "GAN-Discriminator", "Decision Tree-LDA"]
         fig = go.Figure()
+        # Order per bar group: [ML Model, GAN, DT-LDA]
         for name, vals, color in [
-            ("Accuracy %",  [99.3, 97.8, 94.1], "#8A3FFC"),
-            ("F1-Score %",  [98.7, 97.1, 93.5], "#A78BFA"),
-            ("Precision %", [99.1, 97.5, 93.9], "#10B981"),
-            ("Recall %",    [98.3, 96.9, 93.0], "#F59E0B"),
+            ("Accuracy %",  [99.43, 68.0, 98.96], "#8A3FFC"),
+            ("F1-Score %",  [87.86, 77.0, 87.33], "#A78BFA"),
+            ("Precision %", [85.45, 71.0, 85.27], "#10B981"),
+            ("Recall %",    [98.38, 84.0, 98.64], "#F59E0B"),
         ]:
             fig.add_bar(
                 x=models, y=vals, name=name, marker_color=color,
@@ -95,7 +96,7 @@ class ResearchLabPage(QWidget):
             legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center",
                         font=dict(size=10, color="#94A3B8")),
             xaxis=dict(showgrid=False, tickfont=dict(size=11)),
-            yaxis=dict(range=[90, 100], gridcolor="#1E1E2E", dtick=2, tickfont=dict(size=10)),
+            yaxis=dict(range=[60, 100], gridcolor="#1E1E2E", dtick=5, tickfont=dict(size=10)),
         )
         brow = QWebEngineView()
         brow.settings().setAttribute(brow.settings().WebAttribute.ShowScrollBars, False)
@@ -106,7 +107,7 @@ class ResearchLabPage(QWidget):
         gv.addWidget(brow)
         layout.addWidget(gf)
 
-        # Confusion matrix + metrics
+        # Confusion matrix — soft, light styling
         row3 = QHBoxLayout()
         row3.setSpacing(15)
 
@@ -114,24 +115,25 @@ class ResearchLabPage(QWidget):
         cm.setStyleSheet("background-color:#0B0B14; border:1px solid #1E1E2E; border-radius:12px;")
         cmv = QVBoxLayout(cm)
         cmv.setContentsMargins(20, 20, 20, 20)
-        cmv.addWidget(QLabel("Confusion Matrix (Test Set: 19,900 samples)",
+        cmv.addWidget(QLabel("Confusion Matrix — Deployed ML Model",
             styleSheet="font-size:14px; font-weight:bold; color:white; border:none; margin-bottom:15px;"))
         grid = QGridLayout()
         grid.setSpacing(15)
-        for title, val, desc, color, bg, r, c in [
-            ("True Positive",  "9,847", "Attacks Correctly Detected",   "#059669", "rgba(5,150,105,0.15)",  0, 0),
-            ("False Positive", "23",    "Normal Traffic Misclassified",  "#991B1B", "rgba(153,27,27,0.15)",  0, 1),
-            ("False Negative", "107",   "Attacks Missed",                "#D97706", "rgba(217,119,6,0.15)",  1, 0),
-            ("True Negative",  "9,923", "Normal Traffic Correctly ID'd", "#065F46", "rgba(6,95,70,0.15)",    1, 1),
+        # border_color = soft/light border, text_color = light text, bg = very transparent fill
+        for title, val, desc, border_color, text_color, bg, r, c in [
+            ("True Positive",  "82,723",  "Attacks Correctly Detected",    "rgba(34,197,94,0.35)",  "#86EFAC", "rgba(34,197,94,0.06)",   0, 0),
+            ("True Negative",  "369,896", "Normal Traffic Correctly ID'd", "rgba(249,115,22,0.35)", "#FDBA74", "rgba(249,115,22,0.06)",  0, 1),
+            ("False Positive", "2,475",   "Normal Traffic Misclassified",  "rgba(245,158,11,0.35)", "#FCD34D", "rgba(245,158,11,0.06)",  1, 0),
+            ("False Negative", "99",      "Attacks Missed",                "rgba(239,68,68,0.35)",  "#FCA5A5", "rgba(239,68,68,0.06)",   1, 1),
         ]:
             box = QFrame()
-            box.setStyleSheet(f"border:2px solid {color}; border-radius:12px; background-color:{bg};")
+            box.setStyleSheet(f"border:1px solid {border_color}; border-radius:12px; background-color:{bg};")
             box.setMinimumHeight(130)
             bl = QVBoxLayout(box)
             bl.setContentsMargins(5, 10, 5, 10)
             for txt, st in [
-                (title, f"color:{color};font-size:11px;font-weight:bold;border:none;background:transparent;"),
-                (val,   f"color:{color};font-size:22px;font-weight:bold;border:none;background:transparent;"),
+                (title, f"color:{text_color};font-size:12px;font-weight:bold;border:none;background:transparent;"),
+                (val,   f"color:{text_color};font-size:22px;font-weight:bold;border:none;background:transparent;"),
                 (desc,  "color:#94A3B8;font-size:9px;border:none;background:transparent;"),
             ]:
                 l = QLabel(txt)
@@ -145,9 +147,9 @@ class ResearchLabPage(QWidget):
         mv = QVBoxLayout()
         mv.setSpacing(12)
         for icon, mt, mv_val, ms in [
-            ("🎯", "Accuracy",             "99.35%", "(TP+TN)/Total = (9,847+9,923)/19,900"),
-            ("⚡", "False Positive Rate",  "0.02%",  "Only 23 benign packets flagged out of 9,946"),
-            ("🧠", "Attack Detection Rate","98.92%", "Successfully identified 9,847 of 9,954 attacks"),
+            ("🎯", "ML Model (Deployed)", "99.43%", "Decision Tree with 11 manual features"),
+            ("🧬", "GAN",                 "68.0%",  "Generative-adversarial approach (alternative)"),
+            ("📉", "Decision Tree-LDA",   "98.96%", "LDA dimensionality reduction variant"),
         ]:
             mc = QFrame()
             mc.setStyleSheet("background-color:#0B0B14; border:1px solid #1E1E2E; border-radius:12px;")
@@ -175,11 +177,11 @@ class ResearchLabPage(QWidget):
         nv.addWidget(QLabel("Research Development Notes",
             styleSheet="color:white; font-weight:bold; font-size:14px; border:none; margin-bottom:10px;"))
         nv.addWidget(QLabel(
-            "<span style='color:#A855F7'>Phase 1:</span> Classical ML (RF, SVM, LR) — RF showed 94.2% accuracy.<br><br>"
-            "<span style='color:#A855F7'>Phase 2:</span> GAN-based approach — 97.8% accuracy, 8.3ms inference.<br><br>"
-            "<span style='color:#A855F7'>Phase 3:</span> Ensemble (RF+GB+NN) — "
-            "<span style='color:#10B981; font-weight:bold;'>99.3% accuracy, 2.4ms inference.</span><br><br>"
-            "<span style='color:#A855F7'>Deployment:</span> Integrated with Scapy, 500+ pkt/s, sub-3ms latency.",
+            "<span style='color:#A855F7'>Model 1 — ML Model (Decision Tree, 11 features):</span> manual feature selection on CIC-IDS-2017 — 99.43% accuracy, 98.38% recall.<br><br>"
+            "<span style='color:#A855F7'>Model 2 — GAN:</span> generative-adversarial approach evaluated as an alternative — 68.0% accuracy.<br><br>"
+            "<span style='color:#A855F7'>Comparison:</span> Both models were benchmarked on the same test set; the "
+            "<span style='color:#10B981; font-weight:bold;'>ML Model (Decision Tree) performed best and was selected for deployment.</span><br><br>"
+            "<span style='color:#A855F7'>Deployment:</span> Integrated with live Scapy capture for real-time flow classification.",
             styleSheet="color:#94A3B8; font-size:11px; border:none; line-height:140%;"))
         layout.addWidget(nf)
         layout.addStretch()

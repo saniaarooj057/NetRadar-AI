@@ -25,7 +25,7 @@ ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("FlowVault AI Command Center")
+        self.setWindowTitle("NetRadar AI Command Center")
         self.setMinimumSize(1200, 800)
         self.setStyleSheet("background-color: #06060E; color: #FFFFFF; font-family: 'Segoe UI';")
 
@@ -33,6 +33,7 @@ class MainWindow(QMainWindow):
         self.db      = DatabaseManager()
         self.db.start_session()   # start session immediately on app launch
         self.sniffer = SnifferThread(self.model, db=self.db)
+        self.sniffer.set_interface("Wi-Fi")   # Wi-Fi interface set
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -74,10 +75,10 @@ class MainWindow(QMainWindow):
 
         # Logo
         logo = QPushButton()
-        logo.setFixedSize(52, 52)
+        logo.setFixedSize(62, 62)
         logo.setIcon(QIcon(os.path.join(ICONS_DIR, "logo.svg")))
-        logo.setIconSize(QSize(28, 28))
-        logo.setStyleSheet("background-color: #5B21B6; border-radius: 12px; border: none;")
+        logo.setIconSize(QSize(56, 56))
+        logo.setStyleSheet("background-color: transparent; border: none;")
         layout.addWidget(logo, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addSpacing(20)
 
